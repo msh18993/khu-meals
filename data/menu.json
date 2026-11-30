@@ -1,10 +1,10 @@
 {
-  "updatedAt": "2026-11-29 09:13 KST",
+  "updatedAt": "2026-11-30 12:14 KST",
   "source": "https://khucoop.com/35",
   "sourceImages": [
-    "https://cdn.imweb.me/thumbnail/20261127/11d64bbbf5335.png"
+    "https://cdn.imweb.me/thumbnail/20261130/22cd404aeb459.png"
   ],
-  "sourceSha256": "d8897706c50cb54255e6deaed275cf6f2cd2a008620d9bb2b56714e26b7d93a7",
+  "sourceSha256": "7cb3d878790b65f6afa7ebeac0ca8c05680333be79b5db385c7b5ff0e8383675",
   "venue": "국제캠퍼스 학생회관식당",
   "defaultPrice": 5500,
   "days": {
@@ -289,7 +289,7 @@
           "새우까스",
           "청포묵김무침",
           "배추김치",
-          "추가: 피자호빵 +600원"
+          "추가: 피자호빵 +1,000원"
         ]
       },
       {
@@ -320,7 +320,7 @@
       {
         "period": "dinner",
         "kind": "든든 A",
-        "name": "불쭈꾸미돈육비빔밥",
+        "name": "불주꾸미돈육비빔밥",
         "price": 5500,
         "detail": [
           "부추계란국",

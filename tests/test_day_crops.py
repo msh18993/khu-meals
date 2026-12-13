@@ -17,18 +17,26 @@ SPEC.loader.exec_module(updater)
 class DayCropTests(unittest.TestCase):
     def test_day_strips_preserve_dates_and_every_student_row_without_faculty_or_origin(self):
         # Border and weekday coordinates vary with page margins and layout.
-        for height, student_top, student_bottom, bounds in [
-            (2782, 467, 2350, (49, 317, 626, 936, 1245, 1554, 1863)),
-            (2479, 482, 2046, (12, 317, 629, 941, 1253, 1565, 1877)),
-            (2865, 461, 2453, (0, 282, 610, 937, 1264, 1592, 1919)),
+        for height, student_top, student_bottom, bounds, gray_bottom in [
+            (2782, 467, 2350, (49, 317, 626, 936, 1245, 1554, 1863), False),
+            (2479, 482, 2046, (12, 317, 629, 941, 1253, 1565, 1877), False),
+            (2865, 461, 2453, (0, 282, 610, 937, 1264, 1592, 1919), False),
+            (2777, 466, 2319, (49, 317, 626, 936, 1245, 1554, 1863), True),
         ]:
-            with self.subTest(height=height):
+            with self.subTest(height=height, gray_bottom=gray_bottom):
                 image = Image.new("RGB", (1920, height), "white")
                 draw = ImageDraw.Draw(image)
                 for top, bottom in [(100, 101), (145, 146), (student_top - 2, student_top - 1),
                                     (885, 885), (1543, 1543), (1888, 1888),
                                     (student_bottom, student_bottom)]:
                     draw.rectangle((40, top, 1880, bottom), fill="black")
+                if gray_bottom:
+                    # The regular/special separator is dark, but the actual
+                    # student/origin separator is lighter and only spans weekdays.
+                    draw.line((40, student_bottom - 118, 1880, student_bottom - 118), fill="black")
+                    draw.line((bounds[1], student_bottom, bounds[-1], student_bottom), fill=(129, 129, 129))
+                    draw.line((bounds[1], student_bottom + 1, bounds[-1], student_bottom + 1), fill=(151, 151, 151))
+                    draw.line((40, student_bottom + 70, 1880, student_bottom + 70), fill="black")
                 # The weekday rules can be thin, gray and dotted.
                 for x in bounds:
                     for y in range(100, student_bottom):

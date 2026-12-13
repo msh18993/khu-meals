@@ -20,7 +20,7 @@ DAY_FILES = [DATA / f"official-day-{day}.png" for day in range(5)]
 HEADERS = {"User-Agent": "Mozilla/5.0 KHU-meals-bot/1.0"}
 IMAGE_RE = re.compile(r"https://cdn\.imweb\.me/thumbnail/(\d{8})/[^\"'<> ]+\.png")
 KST = timezone(timedelta(hours=9))
-LAYOUT_VERSION = 6
+LAYOUT_VERSION = 7
 
 
 def fetch(url):
@@ -58,33 +58,37 @@ def find_official_image():
 def crop_days(raw):
     image = Image.open(BytesIO(raw)).convert("RGB")
     width, height = image.size
+    pixels = image.load()
+    assert pixels is not None
+
+    def dark(x, y, threshold):
+        rgb = pixels[x, y]
+        return isinstance(rgb, tuple) and max(rgb) < threshold
+
     # Use full-width table rules, not fixed height fractions or a single colored
     # pixel: taller menus move breakfast upward and can have white origin notes.
     sample_x = range(40, width - 40, 12)
     rules = []
     for y in range(int(height * .025), int(height * .95)):
-        dark = sum(max(image.getpixel((x, y))) < 125 for x in sample_x)
-        if dark > len(sample_x) * .65:
+        if sum(dark(x, y, 125) for x in sample_x) > len(sample_x) * .65:
             if rules and y == rules[-1][1] + 1:
                 rules[-1][1] = y
             else:
                 rules.append([y, y])
     header_rules = [rule for rule in rules if rule[0] < height * .09]
     student_starts = [rule for rule in rules if height * .10 < rule[0] < height * .30]
-    student_ends = [rule for rule in rules if height * .70 < rule[0] < height * .92]
-    if len(header_rules) < 2 or not student_starts or not student_ends:
+    if len(header_rules) < 2 or not student_starts:
         raise RuntimeError("식단표의 날짜·학생식당 경계선을 확인하지 못했습니다")
     top = (header_rules[0][1] + 1, header_rules[1][0])
-    body = (student_starts[0][1] + 1, student_ends[-1][0])
+    body_start = student_starts[0][1] + 1
     # Weekday dividers can be gray or dotted. Require support through both
     # the date header and the student rows, not from text or the sidebar.
-    pixels = image.load()
     header_y = range(*top)
-    body_y = range(*body, 7)
+    body_y = range(body_start, int(height * .70), 7)
     columns = []
     for x in range(width):
-        if (sum(max(pixels[x, y]) < 225 for y in header_y) >= len(header_y) * .5
-                and sum(max(pixels[x, y]) < 225 for y in body_y) >= len(body_y) * .48):
+        if (sum(dark(x, y, 225) for y in header_y) >= len(header_y) * .5
+                and sum(dark(x, y, 225) for y in body_y) >= len(body_y) * .48):
             if columns and x == columns[-1][1] + 1:
                 columns[-1][1] = x
             else:
@@ -94,6 +98,38 @@ def crop_days(raw):
     widths = [right - left for left, right in spans]
     if len(widths) != 5 or min(widths) < width * .12 or max(widths) > min(widths) * 1.08:
         raise RuntimeError("식단표의 요일 열 경계선을 확인하지 못했습니다")
+
+    # The actual student/origin separator can be light gray and shorter than
+    # the overall table. Look across the measured weekday area, then verify
+    # that the interior weekday dividers end there rather than at an inner
+    # meal separator or a footer rule below the origin notes.
+    weekday_x = range(spans[0][0], spans[-1][1], 12)
+    lower_rules = []
+    for y in range(int(height * .70), int(height * .92)):
+        if sum(dark(x, y, 170) for x in weekday_x) >= len(weekday_x) * .9:
+            if lower_rules and y == lower_rules[-1][1] + 1:
+                lower_rules[-1][1] = y
+            else:
+                lower_rules.append([y, y])
+
+    window = max(8, round(height * .012))
+
+    def divider_coverage(column, ys):
+        left, right = column
+        return sum(any(dark(x, y, 225) for x in range(left, right + 1))
+                   for y in ys) / len(ys)
+
+    ends = []
+    for first, last in lower_rules:
+        above = range(first - window, first - 2)
+        below = range(last + 3, last + window + 1)
+        if sum(divider_coverage(col, above) >= .45 and divider_coverage(col, below) < .30
+               for col in columns[1:-1]) >= 3:
+            ends.append(first)
+    if len(ends) != 1:
+        raise RuntimeError("학생식당과 원산지 영역의 경계선을 확인하지 못했습니다")
+    body = (body_start, ends[0])
+
     output = []
     for left, right in spans:
         header = image.crop((left, top[0], right, top[1]))

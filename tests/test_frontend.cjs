@@ -38,6 +38,13 @@ const nextWeekCards = {
 const sundayResponses = {
   'menu.json': nextWeekCards, 'official-menu.json': nextWeekOfficial, 'pending-menu.json': null
 };
+const closedFriday = nextWeekDates[4];
+const holidayCards = {
+  ...nextWeekCards,
+  days: { ...nextWeekCards.days, [closedFriday]: [] },
+  closures: { [closedFriday]: '공휴일 휴무' },
+  dayNotes: { [nextWeekDates[1]]: '방학 운영 11:30~13:30 <안내>' }
+};
 
 async function render(overrides = {}, now = '2026-10-27T03:00:00Z') {
   const elements = Object.fromEntries(['meal-list', 'selected-date', 'meal-count', 'updated-at', 'day-tabs', 'review-notice'].map(id => [id, {
@@ -88,6 +95,40 @@ test('Sunday previews all five reviewed next-week weekdays with their actual dat
     assert.equal(elements['meal-count'].textContent, '1개 메뉴');
   }
   assert.equal(elements['review-notice'].hidden, true);
+});
+
+test('Sunday shows a source-bound holiday without meals or prices and escapes the winter note', async () => {
+  const { elements, clickTab } = await render({ ...sundayResponses, 'menu.json': holidayCards }, sunday);
+  assert.equal([...elements['day-tabs'].innerHTML.matchAll(/data-date=/g)].length, 5);
+  assert.doesNotMatch(elements['day-tabs'].innerHTML, /오늘/);
+  clickTab({ date: nextWeekDates[1] });
+  assert.match(elements['meal-list'].innerHTML, /방학 운영 11:30~13:30 &lt;안내&gt;/);
+  clickTab({ date: closedFriday });
+  assert.match(elements['meal-list'].innerHTML, /day-closure">공휴일 휴무/);
+  assert.doesNotMatch(elements['meal-list'].innerHTML, /<article|class="price"/);
+  assert.equal(elements['meal-count'].textContent, '');
+});
+
+test('on the holiday, absent official metadata or a changed hash never confirms a closure', async () => {
+  const now = `${closedFriday}T03:00:00Z`;
+  const inputs = { ...sundayResponses, 'menu.json': holidayCards };
+  const { elements } = await render(inputs, now);
+  assert.match(elements['meal-list'].innerHTML, /공휴일 휴무/);
+  assert.ok(elements['day-tabs'].innerHTML.includes(`data-date="${closedFriday}" aria-selected="true">오늘`));
+  for (const official of [null, { ...nextWeekOfficial, sha256: 'c'.repeat(64) }]) {
+    const { elements } = await render({ ...inputs, 'official-menu.json': official }, now);
+    assert.doesNotMatch(elements['meal-list'].innerHTML, /공휴일 휴무/);
+  }
+});
+
+test('Sunday refuses a whitespace closure or a closure conflicting with meals', async () => {
+  for (const data of [
+    { ...holidayCards, closures: { [closedFriday]: ' ' } },
+    { ...holidayCards, days: nextWeekCards.days }
+  ]) {
+    const { elements } = await render({ ...sundayResponses, 'menu.json': data }, sunday);
+    assert.match(elements['meal-list'].innerHTML, /official-image/);
+  }
 });
 
 for (const date of nextWeekDates) {

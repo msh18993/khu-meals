@@ -125,6 +125,29 @@ class UpdateMenuTests(unittest.TestCase):
         self.assertEqual({path.name for path in self.data.iterdir()},
                          {path.name for path in self.paths} | {"pending-menu.json"})
 
+    def test_reviewed_holiday_accepts_explicit_closure_but_rejects_empty_or_conflicting_day(self):
+        friday = "2026-10-30"
+        self.cards.update(sourceImages=[self.new_url], sourceSha256=hashlib.sha256(self.new_raw).hexdigest())
+        original_meals = self.cards["days"][friday]
+        self.cards["days"][friday] = []
+        for reason in ({}, {friday: "   "}, {friday: False}):
+            with self.subTest(reason=reason):
+                self.cards["closures"] = reason
+                self.write_json(self.cards_path, self.cards)
+                with self.assertRaises(RuntimeError):
+                    self.run_update(cli=True, publish_reviewed=True)
+                self.assertEqual(self.full.read_bytes(), self.old_raw)
+        self.cards["closures"] = {friday: "공휴일 휴무"}
+        self.cards["days"][friday] = original_meals
+        self.write_json(self.cards_path, self.cards)
+        with self.assertRaises(RuntimeError):
+            self.run_update(cli=True, publish_reviewed=True)
+        self.cards["days"][friday] = []
+        self.write_json(self.cards_path, self.cards)
+        self.run_update(cli=True, publish_reviewed=True)
+        self.assertEqual(self.full.read_bytes(), self.new_raw)
+        self.assertFalse(self.pending_path.exists())
+
     def test_midweek_replacement_upload_is_staged_for_current_week(self):
         self.run_update(uploaded=date(2026, 10, 27))
         self.assertTrue(self.pending_path.exists(), "Tuesday replacement belongs to the current week")

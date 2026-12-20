@@ -50,6 +50,25 @@ class ReviewGateTests(unittest.TestCase):
         cards, candidate = self.valid_bundle()
         self.assertFalse(gate.decide_review(cards, candidate, date(2026, 10, 27), official=dict(candidate))["wakeAgent"])
 
+    def test_explicitly_reviewed_closed_day_is_complete_but_bare_empty_day_is_not(self):
+        gate = self.load_gate()
+        cards, candidate = self.valid_bundle()
+        friday = "2026-10-30"
+        cards["days"][friday] = []
+        for reason in (None, {}, {friday: "  "}, {friday: 5500}, {"2026-10-29": "휴무"}):
+            with self.subTest(reason=reason):
+                cards["closures"] = reason
+                result = gate.decide_review(cards, candidate, date(2026, 10, 25), official=candidate)
+                self.assertIn("week_or_days_incomplete", result["reasons"])
+        cards["closures"] = {friday: "공휴일 휴무"}
+        result = gate.decide_review(cards, candidate, date(2026, 10, 25), official=candidate)
+        self.assertFalse(result["wakeAgent"])
+        result = gate.decide_review(cards, {**candidate, "sha256": "other"}, date(2026, 10, 25), official=candidate)
+        self.assertIn("source_bytes_changed_or_unverified", result["reasons"])
+        cards["days"][friday] = cards["days"]["2026-10-29"]
+        result = gate.decide_review(cards, candidate, date(2026, 10, 25), official=candidate)
+        self.assertIn("week_or_days_incomplete", result["reasons"])
+
     def test_same_url_new_bytes_wakes_agent(self):
         gate = self.load_gate()
         cards, candidate = self.valid_bundle()

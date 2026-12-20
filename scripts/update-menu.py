@@ -165,15 +165,27 @@ def current_cards_match(old, current_week, *, require_hash=False):
     try:
         cards = json.loads((DATA / "menu.json").read_text(encoding="utf-8"))
         days = cards.get("days", {})
+        closures = cards.get("closures", {})
+        expected = [(current_week + timedelta(days=day)).isoformat() for day in range(5)]
+        if not isinstance(days, dict) or not isinstance(closures, dict) or not closures.keys() <= set(expected):
+            return False
+
+        def reviewed_day(day):
+            meals = days.get(day)
+            if not isinstance(meals, list):
+                return False
+            if day not in closures:
+                return bool(meals)
+            reason = closures[day]
+            return not meals and isinstance(reason, str) and bool(reason.strip())
+
         return (
             old.get("weekStart") == current_week.isoformat()
             and isinstance(cards.get("sourceImages"), list)
             and old.get("sourceImage") in cards["sourceImages"]
             and (not require_hash or "sourceSha256" in cards)
             and ("sourceSha256" not in cards or cards["sourceSha256"] == old.get("sha256"))
-            and all(isinstance(days.get((current_week + timedelta(days=day)).isoformat()), list)
-                    and days[(current_week + timedelta(days=day)).isoformat()]
-                    for day in range(5))
+            and all(reviewed_day(day) for day in expected)
         )
     except (OSError, ValueError, AttributeError, TypeError):
         return False

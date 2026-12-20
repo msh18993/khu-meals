@@ -119,16 +119,26 @@
     let menuData;
 
     const periodNames = { breakfast:'조식', lunch:'중식', dinner:'석식' };
+    const hasMeals = (data, date) => Array.isArray(data.days?.[date]) && data.days[date].length > 0;
+    const closureFor = (data, date) => {
+      const meals = data.days?.[date];
+      const reason = data.closures?.[date];
+      return Array.isArray(meals) && meals.length === 0 && typeof reason === 'string' ? reason.trim() : '';
+    };
     function render(date) {
       const meals = menuData?.days?.[date] || [];
       dateLabel.textContent = prettyDate(date);
       countLabel.textContent = meals.length ? `${meals.length}개 메뉴` : '';
       [...document.querySelectorAll('.day-tab')].forEach(tab => tab.setAttribute('aria-selected', String(tab.dataset.date === date)));
       if (!meals.length) {
-        list.innerHTML = '<div class="empty">등록된 메뉴가 없습니다.<br>주말·공휴일이거나 아직 식단이 게시되지 않았어요.</div>';
+        const closure = closureFor(menuData, date);
+        list.innerHTML = closure ? `<div class="empty day-closure">${escapeHtml(closure)}</div>` :
+          '<div class="empty">등록된 메뉴가 없습니다.<br>주말·공휴일이거나 아직 식단이 게시되지 않았어요.</div>';
         return;
       }
-      list.innerHTML = Object.keys(periodNames).map(period => {
+      const note = menuData.dayNotes?.[date];
+      const dayNote = typeof note === 'string' && note.trim() ? `<div class="official-note day-note">${escapeHtml(note)}</div>` : '';
+      list.innerHTML = dayNote + Object.keys(periodNames).map(period => {
         const periodMeals = meals.filter(meal => meal.period === period);
         if (!periodMeals.length) return '';
         return `<section class="period period-${period}"><h3 class="period-heading">${periodNames[period]}</h3><div class="period-cards">${periodMeals.map((meal, i) => `
@@ -193,14 +203,21 @@
       const monday = seoulDate(weekday === 0 ? 1 : 1 - weekday);
       const officialIsCurrent = official.status === 'fulfilled' && official.value.weekStart === monday;
       const previewDates = weekday === 0 ? Array.from({ length: 5 }, (_, day) => seoulDate(day + 1)) : [];
+      const exactSource = cards.status === 'fulfilled' && officialIsCurrent &&
+        Array.isArray(cards.value.sourceImages) && cards.value.sourceImages.includes(official.value.sourceImage) &&
+        typeof cards.value.sourceSha256 === 'string' && cards.value.sourceSha256 === official.value.sha256;
       const verifiedCards = cards.status === 'fulfilled' &&
-        (weekday === 0 ? officialIsCurrent && previewDates.every(date => cards.value.days?.[date]?.length) &&
-          cards.value.sourceSha256 === official.value.sha256 : cards.value.days?.[today]?.length) &&
+        (weekday === 0 ? exactSource && previewDates.every(date => Object.hasOwn(cards.value.closures ?? {}, date) ?
+          closureFor(cards.value, date) : hasMeals(cards.value, date)) :
+          hasMeals(cards.value, today) || (exactSource && closureFor(cards.value, today))) &&
         (!officialIsCurrent || (cards.value.sourceImages?.includes(official.value.sourceImage) &&
           (!Object.hasOwn(cards.value, 'sourceSha256') || cards.value.sourceSha256 === official.value.sha256)));
-      if (verifiedCards) renderCards(weekday === 0 ? {
-        ...cards.value, days: Object.fromEntries(previewDates.map(date => [date, cards.value.days[date]]))
-      } : cards.value);
+      if (verifiedCards) renderCards({
+        ...cards.value,
+        closures: exactSource ? cards.value.closures : undefined,
+        dayNotes: exactSource ? cards.value.dayNotes : undefined,
+        days: weekday === 0 ? Object.fromEntries(previewDates.map(date => [date, cards.value.days[date]])) : cards.value.days
+      });
       else if (official.status === 'fulfilled') renderOfficial(official.value);
       else {
         dateLabel.textContent = '식단을 불러오지 못했어요';

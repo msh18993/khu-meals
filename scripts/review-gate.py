@@ -103,12 +103,21 @@ def decide_review(cards, candidate, today, official=None):
     expected = [(monday + timedelta(days=i)).isoformat() for i in range(5)]
     reasons = []
     days = cards.get("days", {})
-    valid_days = isinstance(days, dict) and sorted(days) == expected
+    closures = cards.get("closures", {})
+    valid_days = (isinstance(days, dict) and sorted(days) == expected
+                  and isinstance(closures, dict) and closures.keys() <= days.keys())
     for day in expected:
         meals = days.get(day) if isinstance(days, dict) else None
-        if not isinstance(meals, list) or not meals:
+        closed = isinstance(closures, dict) and day in closures
+        if not isinstance(meals, list):
             valid_days = False
             continue
+        if closed:
+            reason = closures[day]
+            valid_days = valid_days and not meals and isinstance(reason, str) and bool(reason.strip())
+            continue
+        if not meals:
+            valid_days = False
         for meal in meals:
             if (
                 not isinstance(meal, dict)

@@ -20,7 +20,9 @@ DAY_FILES = [DATA / f"official-day-{day}.png" for day in range(5)]
 HEADERS = {"User-Agent": "Mozilla/5.0 KHU-meals-bot/1.0"}
 IMAGE_RE = re.compile(r"https://cdn\.imweb\.me/thumbnail/(\d{8})/[^\"'<> ]+\.png")
 KST = timezone(timedelta(hours=9))
-LAYOUT_VERSION = 7
+LAYOUT_VERSION = 8
+# Keep discovery aligned with review-gate.py, including short winter menus.
+MIN_MENU_ASPECT = 1.1
 
 
 def fetch(url):
@@ -41,7 +43,7 @@ def find_official_image():
             image.verify()
             image = Image.open(BytesIO(raw))
             width, height = image.size
-            if image.format == "PNG" and width >= 1200 and height / width >= 1.2:
+            if image.format == "PNG" and width >= 1200 and height / width >= MIN_MENU_ASPECT:
                 portraits.append((url.split("/thumbnail/")[1][:8], width * height, url, raw))
         except Exception:
             continue
@@ -85,18 +87,30 @@ def crop_days(raw):
     # the date header and the student rows, not from text or the sidebar.
     header_y = range(*top)
     body_y = range(body_start, int(height * .70), 7)
-    columns = []
-    for x in range(width):
-        if (sum(dark(x, y, 225) for y in header_y) >= len(header_y) * .5
-                and sum(dark(x, y, 225) for y in body_y) >= len(body_y) * .48):
-            if columns and x == columns[-1][1] + 1:
-                columns[-1][1] = x
-            else:
-                columns.append([x, x])
-    columns = columns[-6:]  # five weekday cells to the right of the sidebar
-    spans = [(first[1] + 1, second[0]) for first, second in zip(columns, columns[1:])]
-    widths = [right - left for left, right in spans]
-    if len(widths) != 5 or min(widths) < width * .12 or max(widths) > min(widths) * 1.08:
+    def weekday_columns(*, merged):
+        columns = []
+        header_fraction = .90 if merged else .50
+        for x in range(width):
+            if (sum(dark(x, y, 225) for y in header_y) >= len(header_y) * header_fraction
+                    and (merged or sum(dark(x, y, 225) for y in body_y) >= len(body_y) * .48)):
+                if columns and x == columns[-1][1] + 1:
+                    columns[-1][1] = x
+                else:
+                    columns.append([x, x])
+        columns = columns[-6:]  # five weekday cells to the right of the sidebar
+        spans = [(first[1] + 1, second[0]) for first, second in zip(columns, columns[1:])]
+        widths = [right - left for left, right in spans]
+        if len(widths) == 5 and min(widths) >= width * .12 and max(widths) <= min(widths) * 1.08:
+            return columns, spans
+        return [], []
+
+    columns, spans = weekday_columns(merged=False)
+    if not spans:
+        # Merged winter/holiday notices interrupt the vertical body rules.
+        # Recover columns from nearly continuous rules in the printed dates;
+        # the student/origin check below still corroborates them in the body.
+        columns, spans = weekday_columns(merged=True)
+    if not spans:
         raise RuntimeError("식단표의 요일 열 경계선을 확인하지 못했습니다")
 
     # The actual student/origin separator can be light gray and shorter than

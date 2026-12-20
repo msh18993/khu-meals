@@ -17,6 +17,9 @@ CARDS = "https://raw.githubusercontent.com/msh18993/khu-meals/main/data/menu.jso
 OFFICIAL = "https://raw.githubusercontent.com/msh18993/khu-meals/main/data/official-menu.json"
 IMAGE_RE = re.compile(r"https://cdn\.imweb\.me/thumbnail/(\d{8})/[^\"'<> ]+\.png")
 KST = timezone(timedelta(hours=9))
+# Keep the discovery rule aligned with update-menu.py. Winter schedules can
+# omit evening rows (e.g. 1920×2161), but small assets are still excluded.
+MIN_MENU_ASPECT = 1.1
 
 
 def fetch(url):
@@ -57,7 +60,7 @@ def find_candidate(today, fetcher=fetch, published=None):
         if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
             continue
         width, height = struct.unpack(">II", raw[16:24])
-        if width >= 1200 and height / width >= 1.2:
+        if width >= 1200 and height / width >= MIN_MENU_ASPECT:
             candidates.append((stamp, width * height, url, raw))
     if (not candidates and upcoming and isinstance(published, dict)
             and target == today - timedelta(days=today.weekday())
@@ -73,14 +76,14 @@ def find_candidate(today, fetcher=fetch, published=None):
             if len(next_raw) < 24 or next_raw[:8] != b"\x89PNG\r\n\x1a\n" or next_raw[12:16] != b"IHDR":
                 continue
             width, height = struct.unpack(">II", next_raw[16:24])
-            if width < 1200 or height / width < 1.2:
+            if width < 1200 or height / width < MIN_MENU_ASPECT:
                 continue
             old_url = published["sourceImage"]
             old_raw = fetcher(old_url)
             if len(old_raw) < 24 or old_raw[:8] != b"\x89PNG\r\n\x1a\n" or old_raw[12:16] != b"IHDR":
                 raise RuntimeError("Previously reviewed source is not a valid PNG")
             old_width, old_height = struct.unpack(">II", old_raw[16:24])
-            if old_width < 1200 or old_height / old_width < 1.2:
+            if old_width < 1200 or old_height / old_width < MIN_MENU_ASPECT:
                 raise RuntimeError("Previously reviewed source is not a portrait menu")
             candidates.append((old_url.split("/thumbnail/", 1)[1][:8],
                                old_width * old_height, old_url, old_raw))

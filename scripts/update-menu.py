@@ -20,13 +20,42 @@ DAY_FILES = [DATA / f"official-day-{day}.png" for day in range(5)]
 HEADERS = {"User-Agent": "Mozilla/5.0 KHU-meals-bot/1.0"}
 IMAGE_RE = re.compile(r"https://cdn\.imweb\.me/thumbnail/(\d{8})/[^\"'<> ]+\.png")
 KST = timezone(timedelta(hours=9))
-LAYOUT_VERSION = 8
+LAYOUT_VERSION = 9
 # Keep discovery aligned with review-gate.py, including short winter menus.
 MIN_MENU_ASPECT = 1.1
+REVIEWED_SOURCE_WEEKS = Path(__file__).with_name("reviewed-source-weeks.json")
 
 
 def fetch(url):
     return urlopen(Request(url, headers=HEADERS), timeout=30).read()
+
+
+def verified_source_week(url, digest, official=None):
+    """Week read from the printed table, bound to the exact source bytes."""
+    if isinstance(official, dict) and official.get("sourceImage") == url and official.get("sha256") == digest:
+        value = official.get("weekStart")
+    else:
+        try:
+            entry = json.loads(REVIEWED_SOURCE_WEEKS.read_text(encoding="utf-8")).get(digest, {})
+        except FileNotFoundError:
+            entry = {}
+        value = entry.get("weekStart") if entry.get("sourceImage") == url else None
+    if isinstance(value, str):
+        week = datetime.strptime(value, "%Y-%m-%d").date()
+        if week.weekday() == 0 and week.isoformat() == value:
+            return week
+    return None
+
+
+def has_lunch_table(raw):
+    try:
+        with Image.open(BytesIO(raw)) as image:
+            if image.format != "PNG" or image.width < 1200 or image.height >= image.width:
+                return False
+            day_crop_boxes(image.convert("RGB"))
+        return True
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def find_official_image():
@@ -35,7 +64,7 @@ def find_official_image():
     if not candidates:
         raise RuntimeError("공식 페이지에서 식단 이미지 주소를 찾지 못했습니다")
 
-    portraits = []
+    menus = []
     for url in sorted(candidates, key=lambda item: item.split("/thumbnail/")[1][:8], reverse=True):
         try:
             raw = fetch(url)
@@ -43,13 +72,14 @@ def find_official_image():
             image.verify()
             image = Image.open(BytesIO(raw))
             width, height = image.size
-            if image.format == "PNG" and width >= 1200 and height / width >= MIN_MENU_ASPECT:
-                portraits.append((url.split("/thumbnail/")[1][:8], width * height, url, raw))
+            if (image.format == "PNG" and width >= 1200
+                    and (height / width >= MIN_MENU_ASPECT or has_lunch_table(raw))):
+                menus.append((url.split("/thumbnail/")[1][:8], width * height, url, raw))
         except Exception:
             continue
-    if not portraits:
-        raise RuntimeError("검증 가능한 학생회관 세로형 식단 이미지를 찾지 못했습니다")
-    image_date, _, url, raw = max(portraits)
+    if not menus:
+        raise RuntimeError("검증 가능한 학생회관 식단 이미지를 찾지 못했습니다")
+    image_date, _, url, raw = max(menus)
     uploaded = datetime.strptime(image_date, "%Y%m%d").date()
     today = datetime.now(KST).date()
     if not 0 <= (today - uploaded).days <= 14:
@@ -57,8 +87,7 @@ def find_official_image():
     return url, uploaded, raw
 
 
-def crop_days(raw):
-    image = Image.open(BytesIO(raw)).convert("RGB")
+def day_crop_boxes(image):
     width, height = image.size
     pixels = image.load()
     assert pixels is not None
@@ -78,7 +107,11 @@ def crop_days(raw):
             else:
                 rules.append([y, y])
     header_rules = [rule for rule in rules if rule[0] < height * .09]
-    student_starts = [rule for rule in rules if height * .10 < rule[0] < height * .30]
+    # Lunch-only tables retain the faculty row but omit breakfast and dinner.
+    # The student top moves down relative to the PNG; the first rule after
+    # the date header is still required, along with weekday and bottom rules.
+    limits = (.20, .43) if height < width else (.10, .30)
+    student_starts = [rule for rule in rules if height * limits[0] < rule[0] < height * limits[1]]
     if len(header_rules) < 2 or not student_starts:
         raise RuntimeError("식단표의 날짜·학생식당 경계선을 확인하지 못했습니다")
     top = (header_rules[0][1] + 1, header_rules[1][0])
@@ -142,7 +175,12 @@ def crop_days(raw):
             ends.append(first)
     if len(ends) != 1:
         raise RuntimeError("학생식당과 원산지 영역의 경계선을 확인하지 못했습니다")
-    body = (body_start, ends[0])
+    return top, (body_start, ends[0]), spans
+
+
+def crop_days(raw):
+    image = Image.open(BytesIO(raw)).convert("RGB")
+    top, body, spans = day_crop_boxes(image)
 
     output = []
     for left, right in spans:
@@ -201,10 +239,30 @@ def main(*, publish_reviewed=False):
         image_week += timedelta(days=7)
     today = datetime.now(KST).date()
     current_week = today - timedelta(days=today.weekday())
+    digest = hashlib.sha256(raw).hexdigest()
+    old = json.loads(META.read_text(encoding="utf-8")) if META.exists() else None
+    # An early landscape upload must not receive a week from its timestamp.
+    if (len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n"
+            and int.from_bytes(raw[16:20], "big") > int.from_bytes(raw[20:24], "big")):
+        verified = verified_source_week(url, digest, old)
+        if verified is not None:
+            image_week = verified
+        elif not publish_reviewed:
+            print("가로형 식단표의 인쇄 날짜 확인 대기: 기존 게시본 유지")
+            return
+        else:
+            allowed = [current_week]
+            if today.weekday() == 6:
+                allowed.append(current_week + timedelta(days=7))
+            matching = [week for week in allowed if current_cards_match(
+                {"weekStart": week.isoformat(), "sourceImage": url, "sha256": digest},
+                week, require_hash=True)]
+            if len(matching) != 1:
+                raise RuntimeError("가로형 식단표의 검토된 날짜·출처 URL·SHA-256이 일치하지 않습니다")
+            image_week = matching[0]
     if image_week > current_week and not publish_reviewed:
         print(f"다음 주 식단표 대기: {image_week} (이번 주 {current_week} 이미지 유지)")
         return
-    digest = hashlib.sha256(raw).hexdigest()
     metadata = {
         "source": SOURCE,
         "sourceImage": url,
@@ -219,8 +277,7 @@ def main(*, publish_reviewed=False):
     if publish_reviewed and (not review_week_allowed or not current_cards_match(
             metadata, image_week, require_hash=True)):
         raise RuntimeError("검토된 식단의 주간·출처 URL·SHA-256·월~금 메뉴가 공식 이미지와 일치하지 않습니다")
-    if META.exists():
-        old = json.loads(META.read_text(encoding="utf-8"))
+    if old is not None:
         if (not publish_reviewed and image_week == current_week and current_cards_match(old, current_week)
                 and (old.get("sourceImage") != url or old.get("sha256") != digest)):
             metadata["status"] = "review_required"

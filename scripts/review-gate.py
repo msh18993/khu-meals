@@ -1,15 +1,19 @@
 """Read-only, retry-safe wake gate for the existing Hermes meal-review job.
 
 No checkpoint is advanced here. Until verified cards reference the latest source
-bytes, every scheduled check requests another semantic review. Uses stdlib only.
+bytes, every scheduled check requests another semantic review. The common
+portrait path uses stdlib; landscape candidates share the updater's grid check.
 """
 import hashlib
 from html import unescape
 import json
 import math
 import re
+import runpy
 import struct
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
 from urllib.request import Request, urlopen
 
 SOURCE = "https://khucoop.com/35"
@@ -40,28 +44,55 @@ def upload_week(uploaded):
     return monday + timedelta(days=7) if uploaded.weekday() >= 4 else monday
 
 
+@lru_cache(maxsize=1)
+def landscape_policy():
+    return runpy.run_path(str(Path(__file__).with_name("update-menu.py")))
+
+
+def menu_shape(raw):
+    if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", raw[16:24])
+    if width >= 1200 and (height / width >= MIN_MENU_ASPECT or (
+            height < width and landscape_policy()["has_lunch_table"](raw))):
+        return width, height
+    return None
+
+
 def find_candidate(today, fetcher=fetch, published=None):
     page = fetcher(SOURCE).decode("utf-8", "replace")
     urls = list(dict.fromkeys(unescape(m.group(0)) for m in IMAGE_RE.finditer(page)))
     target = target_week(today)
     candidates = []
-    upcoming = []
+    upcoming = {}  # Assets with a future week, plus whether their grid was already checked.
     listing = {}
     for url in urls:
         stamp = url.split("/thumbnail/", 1)[1][:8]
         uploaded = datetime.strptime(stamp, "%Y%m%d").date()
         if not 0 <= (today - uploaded).days <= 14:
             continue
-        if upload_week(uploaded) == target + timedelta(days=7):
-            upcoming.append((stamp, url))
-        if upload_week(uploaded) != target:
+        week_hint = upload_week(uploaded)
+        early = uploaded == target - timedelta(days=4)
+        if week_hint == target + timedelta(days=7):
+            upcoming[url] = False
+        if week_hint != target and not early:
             continue
         raw = fetcher(url)
-        if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+        shape = menu_shape(raw)
+        if shape is None:
             continue
-        width, height = struct.unpack(">II", raw[16:24])
-        if width >= 1200 and height / width >= MIN_MENU_ASPECT:
-            candidates.append((stamp, width * height, url, raw))
+        width, height = shape
+        verified = None
+        if height < width:
+            verified = landscape_policy()["verified_source_week"](url, hashlib.sha256(raw).hexdigest(), published)
+            # A Thursday upload can be the next week's table; allow it to
+            # reach semantic review without calling its inferred week verified.
+            if verified is None and early:
+                week_hint = target
+        if (verified or week_hint) == target + timedelta(days=7):
+            upcoming[url] = True
+        if (verified or week_hint) == target:
+            candidates.append((stamp, width * height, url, raw, verified is not None))
     if (not candidates and upcoming and isinstance(published, dict)
             and target == today - timedelta(days=today.weekday())
             and published.get("weekStart") == target.isoformat()
@@ -71,31 +102,28 @@ def find_candidate(today, fetcher=fetch, published=None):
         # Re-read the already-reviewed source, rather than trusting stale metadata
         # or adopting next week's unreviewed image early. decide_review still
         # requires all dates and both published source hashes to match these bytes.
-        for _, next_url in sorted(upcoming, reverse=True):
-            next_raw = fetcher(next_url)
-            if len(next_raw) < 24 or next_raw[:8] != b"\x89PNG\r\n\x1a\n" or next_raw[12:16] != b"IHDR":
-                continue
-            width, height = struct.unpack(">II", next_raw[16:24])
-            if width < 1200 or height / width < MIN_MENU_ASPECT:
+        for next_url, checked in sorted(upcoming.items(), reverse=True):
+            if not checked and menu_shape(fetcher(next_url)) is None:
                 continue
             old_url = published["sourceImage"]
             old_raw = fetcher(old_url)
             if len(old_raw) < 24 or old_raw[:8] != b"\x89PNG\r\n\x1a\n" or old_raw[12:16] != b"IHDR":
                 raise RuntimeError("Previously reviewed source is not a valid PNG")
-            old_width, old_height = struct.unpack(">II", old_raw[16:24])
-            if old_width < 1200 or old_height / old_width < MIN_MENU_ASPECT:
-                raise RuntimeError("Previously reviewed source is not a portrait menu")
+            old_shape = menu_shape(old_raw)
+            if old_shape is None:
+                raise RuntimeError("Previously reviewed source is not a recognized menu")
+            old_width, old_height = old_shape
             candidates.append((old_url.split("/thumbnail/", 1)[1][:8],
-                               old_width * old_height, old_url, old_raw))
+                               old_width * old_height, old_url, old_raw, True))
             listing = {"sourceListingStatus": "advanced_to_next_week", "nextSourceImage": next_url,
                        "nextWeekStart": (target + timedelta(days=7)).isoformat()}
             break
     if not candidates:
-        raise RuntimeError("No relevant portrait menu image; verify the source's printed dates")
-    stamp, _, url, raw = max(candidates)
+        raise RuntimeError("No relevant menu image; verify the source's printed dates")
+    stamp, _, url, raw, verified = max(candidates)
     return {"source": SOURCE, "sourceImage": url, "sha256": hashlib.sha256(raw).hexdigest(),
             "imageDate": datetime.strptime(stamp, "%Y%m%d").date().isoformat(),
-            "weekStart": target.isoformat(), "weekStartIsUploadHint": True, **listing}
+            "weekStart": target.isoformat(), "weekStartIsUploadHint": not verified, **listing}
 
 
 def decide_review(cards, candidate, today, official=None):
